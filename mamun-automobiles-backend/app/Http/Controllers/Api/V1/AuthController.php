@@ -10,6 +10,8 @@ use App\Http\Resources\UserResource;
 use App\Traits\ApiResponseTrait;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
+use Throwable;
 
 class AuthController extends Controller
 {
@@ -26,18 +28,20 @@ class AuthController extends Controller
     {
         try {
             $result = $this->authService->register($request->validated());
+
             return $this->successResponse([
                 'user' => new UserResource($result['user']),
-                'token' => $result['token'],
-            ], 'Registration successful', 201);
-        } catch (\Illuminate\Validation\ValidationException $e) {
+            ], 'User created successfully', 201);
+        } catch (ValidationException $e) {
             return response()->json([
                 'success' => false,
                 'message' => collect($e->errors())->flatten()->first(),
-                'errors' => $e->errors()
+                'errors' => $e->errors(),
             ], 422);
-        } catch (\Exception $e) {
-            return $this->errorResponse($e->getMessage(), 500);
+        } catch (Throwable $e) {
+            report($e);
+
+            return $this->errorResponse('Unable to create this account right now.', 500);
         }
     }
 
@@ -45,24 +49,28 @@ class AuthController extends Controller
     {
         try {
             $result = $this->authService->login($request->validated(), $request->ip());
+
             return $this->successResponse([
                 'user' => new UserResource($result['user']),
                 'token' => $result['token'],
             ], 'Login successful');
-        } catch (\Illuminate\Validation\ValidationException $e) {
+        } catch (ValidationException $e) {
             return response()->json([
                 'success' => false,
                 'message' => collect($e->errors())->flatten()->first(),
-                'errors' => $e->errors()
+                'errors' => $e->errors(),
             ], 422);
-        } catch (\Exception $e) {
-            return $this->errorResponse($e->getMessage(), 401);
+        } catch (Throwable $e) {
+            report($e);
+
+            return $this->errorResponse('Unable to sign in right now. Please try again later.', 500);
         }
     }
 
     public function logout(Request $request): JsonResponse
     {
         $this->authService->logout($request->user());
+
         return $this->successResponse(null, 'Logout successful');
     }
 
@@ -74,36 +82,20 @@ class AuthController extends Controller
     public function forgotPassword(Request $request): JsonResponse
     {
         $request->validate([
-            'email' => 'required|email'
+            'email' => 'required|email',
         ]);
 
-        try {
-            $token = $this->authService->sendResetLink($request->only('email'));
-            return $this->successResponse(['token' => $token], 'Password reset link sent to your email.');
-        } catch (\Exception $e) {
-            return $this->errorResponse('Failed to send reset link.', 500);
-        }
+        return $this->errorResponse(
+            'Password reset is unavailable until email delivery is configured. Please contact an administrator.',
+            503
+        );
     }
 
     public function resetPassword(Request $request): JsonResponse
     {
-        $request->validate([
-            'email' => 'required|email',
-            'token' => 'required|string',
-            'password' => 'required|string|min:8|confirmed',
-        ]);
-
-        try {
-            $this->authService->resetPassword($request->only('email', 'token', 'password'));
-            return $this->successResponse(null, 'Password has been successfully reset.');
-        } catch (\Illuminate\Validation\ValidationException $e) {
-            return response()->json([
-                'success' => false,
-                'message' => collect($e->errors())->flatten()->first(),
-                'errors' => $e->errors()
-            ], 422);
-        } catch (\Exception $e) {
-            return $this->errorResponse('Failed to reset password.', 500);
-        }
+        return $this->errorResponse(
+            'Password reset is unavailable until email delivery is configured. Please contact an administrator.',
+            503
+        );
     }
 }

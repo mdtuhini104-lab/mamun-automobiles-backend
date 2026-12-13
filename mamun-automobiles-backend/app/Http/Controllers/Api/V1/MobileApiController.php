@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Services\MobileAuthService;
 use App\Services\OfflineSyncService;
+use App\Http\Resources\UserResource;
 use Illuminate\Http\Request;
 
 class MobileApiController extends Controller
@@ -20,7 +21,15 @@ class MobileApiController extends Controller
 
     public function login(Request $request)
     {
-        return response()->json($this->authService->login($request->all(), $request->header('User-Agent')));
+        $credentials = $request->validate([
+            'email' => 'required|email',
+            'password' => 'required|string',
+        ]);
+
+        $result = $this->authService->login($credentials, (string) $request->ip());
+        $result['user'] = new UserResource($result['user']);
+
+        return response()->json($result);
     }
 
     public function sync(Request $request)
@@ -39,7 +48,10 @@ class MobileApiController extends Controller
 
     public function loginCustomer(Request $request)
     {
-        return response()->json(['success' => true, 'token' => 'mock-customer-token']);
+        return response()->json([
+            'success' => false,
+            'message' => 'Customer mobile sign-in is not available. Use the secure customer portal link.',
+        ], 503);
     }
 
     public function loginStaff(Request $request)
@@ -50,10 +62,9 @@ class MobileApiController extends Controller
     public function getCustomerServiceTracking(Request $request)
     {
         return response()->json([
-            'success' => true,
-            'status' => 'in_progress',
-            'estimated_completion' => now()->addHours(4)->toIso8601String()
-        ]);
+            'success' => false,
+            'message' => 'Customer mobile tracking is not available. Use the secure customer portal.',
+        ], 503);
     }
 
     public function getStaffWorkOrders(Request $request)

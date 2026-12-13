@@ -45,10 +45,11 @@ class SystemController extends Controller
                     'message' => 'Integrity verification failed on backup archive.'
                 ], 500);
             }
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            report($e);
             return response()->json([
                 'success' => false,
-                'message' => $e->getMessage()
+                'message' => 'An unexpected server error occurred.',
             ], 500);
         }
     }
@@ -68,10 +69,11 @@ class SystemController extends Controller
                 'success' => false,
                 'message' => 'Invalid backup encryption signature or corrupted file payload.'
             ], 400);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            report($e);
             return response()->json([
                 'success' => false,
-                'message' => $e->getMessage()
+                'message' => 'An unexpected server error occurred.',
             ], 500);
         }
     }

@@ -4,13 +4,18 @@ namespace App\Services;
 
 class MobileAuthService
 {
-    public function login($credentials, $deviceInfo)
+    public function __construct(private AuthService $authService)
     {
-        // JWT Authentication with device tracking
+    }
+
+    public function login(array $credentials, string $ip): array
+    {
+        $result = $this->authService->login($credentials, $ip);
+
         return [
-            'token' => 'jwt-token-example',
-            'user' => ['id' => 1, 'name' => 'Admin'],
-            'device_id' => 'device-123'
+            'success' => true,
+            'token' => $result['token'],
+            'user' => $result['user'],
         ];
     }
 }

@@ -71,19 +71,34 @@ return Application::configure(basePath: dirname(__DIR__))
         });
 
         $exceptions->render(function (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+            $message = $e->getMessage();
+            if (! config('app.debug') && $e->getStatusCode() >= 500) {
+                $message = 'An unexpected server error occurred.';
+            }
+
             return response()->json([
                 'success' => false,
-                'message' => $e->getMessage(),
+                'message' => $message ?: 'Request failed.',
             ], $e->getStatusCode());
         });
 
-        $exceptions->render(function (\Throwable $e) {
-            return response()->json([
+        $exceptions->render(function (\Throwable $e, \Illuminate\Http\Request $request) {
+            if (! $request->is('api/*')) {
+                return null;
+            }
+
+            $debug = (bool) config('app.debug');
+            $response = [
                 'success' => false,
-                'message' => $e->getMessage(),
-                'file' => $e->getFile(),
-                'line' => $e->getLine(),
-                'trace' => explode("\n", $e->getTraceAsString()),
-            ], 500);
+                'message' => $debug ? $e->getMessage() : 'An unexpected server error occurred.',
+            ];
+
+            if ($debug) {
+                $response['file'] = $e->getFile();
+                $response['line'] = $e->getLine();
+                $response['trace'] = explode("\n", $e->getTraceAsString());
+            }
+
+            return response()->json($response, 500);
         });
     })->create();
