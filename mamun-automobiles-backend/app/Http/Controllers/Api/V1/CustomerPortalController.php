@@ -8,34 +8,30 @@ use App\Models\Invoice;
 use App\Models\JobCard;
 use App\Models\Quotation;
 use App\Models\Vehicle;
+use App\Services\ActivityLogService;
 use App\Traits\ApiResponseTrait;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Exception;
+use Throwable;
 
 class CustomerPortalController extends Controller
 {
     use ApiResponseTrait;
 
-    /**
-     * Authenticate and authorize portal access using a secure tokenized UUID.
-     */
     public function accessViaUuid(string $uuid): JsonResponse
     {
-        // 1. Locate the Invoice by public_uuid
         $invoice = Invoice::where('public_uuid', $uuid)->first();
-        if (!$invoice) {
+        if (! $invoice) {
             return $this->errorResponse('Invalid or expired secure portal link.', 404);
         }
 
         $customer = Customer::find($invoice->customer_id);
-        if (!$customer) {
+        if (! $customer) {
             return $this->errorResponse('Associated customer profile not found.', 404);
         }
 
-        // Generate a secure access token for customer portal
-        $token = $customer->createToken('customer-portal-access')->plainTextToken;
+        $token = $customer->createToken('customer-portal-access', ['customer-portal'], now()->addHour())->plainTextToken;
 
         return $this->successResponse([
             'token' => $token,
@@ -52,155 +48,181 @@ class CustomerPortalController extends Controller
                 'due_amount' => $invoice->due_amount,
                 'payment_status' => $invoice->payment_status,
                 'job_card_id' => $invoice->job_card_id,
-            ]
+            ],
         ], 'Access granted via tokenized URL link.');
     }
 
-    /**
-     * Track live repair progress for the customer's vehicle.
-     */
-    public function getRepairStatus(int $jobCardId): JsonResponse
+    public function getRepairStatus(Request $request, int $jobCardId): JsonResponse
     {
-        $jobCard = JobCard::with(['vehicle', 'tasks', 'workflowHistories'])->find($jobCardId);
-        
-        if (!$jobCard) {
+        $jobCard = JobCard::where('customer_id', $request->user()->getAuthIdentifier())
+            ->with(['vehicle', 'tasks', 'workflowHistories'])
+            ->find($jobCardId);
+
+        if (! $jobCard) {
             return $this->errorResponse('Job Card record not found.', 404);
         }
 
         return $this->successResponse([
             'job_card_id' => $jobCard->id,
             'service_status' => $jobCard->service_status,
-            'vehicle' => $jobCard->vehicle->make . ' ' . $jobCard->vehicle->model . ' (' . $jobCard->vehicle->license_plate . ')',
+            'vehicle' => $jobCard->vehicle
+                ? $jobCard->vehicle->make . ' ' . $jobCard->vehicle->model . ' (' . $jobCard->vehicle->license_plate . ')'
+                : null,
             'complaint' => $jobCard->complaint,
-            'tasks' => $jobCard->tasks->map(function ($task) {
-                return [
-                    'name' => $task->task_name,
-                    'status' => $task->status,
-                    'is_completed' => $task->status === 'completed',
-                ];
-            }),
-            'timeline' => $jobCard->workflowHistories->map(function ($h) {
-                return [
-                    'stage' => $h->stage,
-                    'notes' => $h->notes,
-                    'timestamp' => $h->created_at->toIso8601String(),
-                ];
-            })
+            'tasks' => $jobCard->tasks->map(fn ($task) => [
+                'name' => $task->task_name,
+                'status' => $task->status,
+                'is_completed' => $task->status === 'completed',
+            ]),
+            'timeline' => $jobCard->workflowHistories->map(fn ($history) => [
+                'stage' => $history->stage,
+                'notes' => $history->notes,
+                'timestamp' => $history->created_at?->toIso8601String(),
+            ]),
         ], 'Live repair coordination status loaded.');
     }
 
-    /**
-     * Get quotation sheet details for portal approval.
-     */
-    public function getQuotation(int $quotationId): JsonResponse
+    public function getQuotation(Request $request, int $quotationId): JsonResponse
     {
-        $quotation = Quotation::with('items')->find($quotationId);
-        if (!$quotation) {
+        $quotation = Quotation::query()
+            ->select([
+                'id', 'job_card_id', 'quotation_number', 'status', 'total_product_cost',
+                'total_labor_cost', 'discount', 'tax', 'grand_total', 'created_at',
+            ])
+            ->whereHas('jobCard', fn ($query) => $query->where('customer_id', $request->user()->getAuthIdentifier()))
+            ->with(['items' => fn ($query) => $query->select([
+                'id', 'quotation_id', 'item_type', 'part_name_snapshot', 'service_name',
+                'quantity', 'unit_price', 'discount', 'tax', 'labor_cost', 'status',
+            ])])
+            ->find($quotationId);
+
+        if (! $quotation) {
             return $this->errorResponse('Quotation record not found.', 404);
         }
 
-        return $this->successResponse($quotation, 'Quotation loaded successfully.');
+        return $this->successResponse([
+            'id' => $quotation->id,
+            'quotation_number' => $quotation->quotation_number,
+            'status' => $quotation->status,
+            'total_product_cost' => $quotation->total_product_cost,
+            'total_labor_cost' => $quotation->total_labor_cost,
+            'discount' => $quotation->discount,
+            'tax' => $quotation->tax,
+            'grand_total' => $quotation->grand_total,
+            'created_at' => $quotation->created_at,
+            'items' => $quotation->items->map(fn ($item) => [
+                'id' => $item->id,
+                'type' => $item->item_type,
+                'name' => $item->part_name_snapshot ?: $item->service_name,
+                'quantity' => $item->quantity,
+                'unit_price' => $item->unit_price,
+                'discount' => $item->discount,
+                'tax' => $item->tax,
+                'labor_cost' => $item->labor_cost,
+                'status' => $item->status,
+            ]),
+        ], 'Quotation loaded successfully.');
     }
 
-    /**
-     * Approve or reject specific quotation lines.
-     */
     public function approveQuotation(Request $request, int $quotationId): JsonResponse
     {
-        $quotation = Quotation::findOrFail($quotationId);
-        
-        $request->validate([
+        $quotation = Quotation::query()
+            ->whereHas('jobCard', fn ($query) => $query->where('customer_id', $request->user()->getAuthIdentifier()))
+            ->with('items:id,quotation_id')
+            ->find($quotationId);
+
+        if (! $quotation) {
+            return $this->errorResponse('Quotation record not found.', 404);
+        }
+
+        $validated = $request->validate([
             'status' => 'required|in:approved,rejected,partially_approved',
-            'approved_items' => 'nullable|array',
-            'approved_items.*' => 'integer|exists:quotation_items,id',
-            'approved_by' => 'required|string|min:3',
-            'notes' => 'nullable|string',
+            'approved_items' => 'sometimes|array|max:100',
+            'approved_items.*' => 'integer',
+            'notes' => 'nullable|string|max:2000',
         ]);
 
-        try {
-            DB::transaction(function () use ($quotation, $request) {
-                // Update Quotation Status
-                $quotation->update([
-                    'status' => $request->input('status'),
-                ]);
+        $submittedItemIds = $validated['approved_items'] ?? [];
+        $approvedItemIds = array_values(array_unique($submittedItemIds));
+        if (count($approvedItemIds) !== count($submittedItemIds)
+            || ($approvedItemIds && $quotation->items()->whereIn('id', $approvedItemIds)->count() !== count($approvedItemIds))) {
+            return $this->errorResponse('One or more selected quotation items are invalid.', 422);
+        }
 
-                // Create customer approval audit log
+        try {
+            DB::transaction(function () use ($quotation, $validated, $approvedItemIds, $request) {
+                $quotation->update(['status' => $validated['status']]);
+
                 \App\Models\CustomerApproval::create([
                     'quotation_id' => $quotation->id,
-                    'status' => $request->input('status'),
-                    'approved_by' => $request->input('approved_by'),
-                    'approved_items' => $request->input('approved_items', []),
-                    'signature_path' => null, // Digital mockup sign-off
-                    'notes' => $request->input('notes'),
+                    'status' => $validated['status'],
+                    'approved_by' => $request->user()->name,
+                    'approved_items' => $approvedItemIds,
+                    'signature_path' => null,
+                    'notes' => $validated['notes'] ?? null,
                 ]);
 
-                // Record audit log
                 ActivityLogService::log(
                     module: 'Customer Portal',
                     action: 'customer_approval',
-                    description: "Quotation #{$quotation->id} status updated to {$quotation->status} by {$request->input('approved_by')} via portal.",
+                    description: "Quotation #{$quotation->id} status updated to {$quotation->status} by {$request->user()->name} via portal.",
                     oldValues: ['status' => 'pending'],
                     newValues: ['status' => $quotation->status]
                 );
             });
 
             return $this->successResponse(null, 'Quotation approvals submitted successfully.');
-        } catch (Exception $e) {
-            return $this->errorResponse($e->getMessage(), 400);
+        } catch (Throwable $e) {
+            report($e);
+
+            return $this->errorResponse('Unable to submit the quotation approval right now.', 500);
         }
     }
 
-    /**
-     * Fetch chronological vehicle lifecycle timeline history.
-     */
-    public function getVehicleHistory(int $vehicleId): JsonResponse
+    public function getVehicleHistory(Request $request, int $vehicleId): JsonResponse
     {
-        $vehicle = Vehicle::findOrFail($vehicleId);
-        
-        $jobCards = JobCard::where('vehicle_id', $vehicleId)
+        $vehicle = Vehicle::where('customer_id', $request->user()->getAuthIdentifier())->findOrFail($vehicleId);
+
+        $jobCards = JobCard::where('customer_id', $request->user()->getAuthIdentifier())
+            ->where('vehicle_id', $vehicleId)
             ->with(['invoices', 'quotations'])
-            ->orderBy('created_at', 'desc')
+            ->orderByDesc('created_at')
             ->get();
 
         $timeline = [];
-        foreach ($jobCards as $jc) {
-            // Add Job Card entry
+        foreach ($jobCards as $jobCard) {
             $timeline[] = [
                 'type' => 'job_card',
                 'title' => 'Job Card Created',
-                'description' => "Complaint: {$jc->complaint}. Diagnosis: {$jc->diagnosis}.",
-                'date' => $jc->created_at->toDateString(),
-                'mileage' => $jc->odometer_reading,
+                'description' => "Complaint: {$jobCard->complaint}. Diagnosis: {$jobCard->diagnosis}.",
+                'date' => $jobCard->created_at?->toDateString(),
+                'mileage' => $jobCard->odometer_reading,
             ];
 
-            // Add quotation items
-            foreach ($jc->quotations as $q) {
+            foreach ($jobCard->quotations as $quotation) {
                 $timeline[] = [
                     'type' => 'quotation',
-                    'title' => "Quotation Sheet ($q->quotation_number)",
-                    'description' => "Total estimated cost BDT $q->grand_total. Status: $q->status.",
-                    'date' => $q->created_at->toDateString(),
+                    'title' => "Quotation Sheet ({$quotation->quotation_number})",
+                    'description' => "Total estimated cost BDT {$quotation->grand_total}. Status: {$quotation->status}.",
+                    'date' => $quotation->created_at?->toDateString(),
                     'mileage' => null,
                 ];
             }
 
-            // Add invoices
-            if ($jc->invoices) {
-                foreach ($jc->invoices as $inv) {
-                    $timeline[] = [
-                        'type' => 'invoice',
-                        'title' => "Invoice Billed ($inv->invoice_number)",
-                        'description' => "Grand Total BDT $inv->grand_total. Payment: $inv->payment_status.",
-                        'date' => $inv->created_at->toDateString(),
-                        'mileage' => null,
-                    ];
-                }
+            foreach ($jobCard->invoices as $invoice) {
+                $timeline[] = [
+                    'type' => 'invoice',
+                    'title' => "Invoice Billed ({$invoice->invoice_number})",
+                    'description' => "Grand Total BDT {$invoice->grand_total}. Payment: {$invoice->payment_status}.",
+                    'date' => $invoice->created_at?->toDateString(),
+                    'mileage' => null,
+                ];
             }
         }
 
         return $this->successResponse([
             'vehicle' => $vehicle->make . ' ' . $vehicle->model . ' (' . $vehicle->license_plate . ')',
-            'timeline' => $timeline
+            'timeline' => $timeline,
         ], 'Vehicle lifecycle chronological timeline history loaded.');
     }
 }

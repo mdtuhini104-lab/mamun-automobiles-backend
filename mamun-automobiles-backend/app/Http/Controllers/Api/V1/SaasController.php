@@ -92,9 +92,10 @@ class SaasController extends Controller
                 'message' => $install ? 'Plugin successfully installed.' : 'Plugin uninstalled.'
             ]);
         } catch (Exception $e) {
+            report($e);
             return response()->json([
                 'success' => false,
-                'message' => $e->getMessage()
+                'message' => 'The request could not be completed.',
             ], 400);
         }
     }

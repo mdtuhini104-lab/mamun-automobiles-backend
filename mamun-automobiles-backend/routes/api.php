@@ -96,18 +96,21 @@ Route::prefix('v1')->group(function () {
         ], 401);
     })->name('login');
     // Public Verification Route
-    Route::get('/verify/invoice/{invoice_no}', [App\Http\Controllers\Api\VerificationController::class, 'verifyInvoice']);
-    Route::get('/portal/access/{uuid}', [App\Http\Controllers\Api\V1\CustomerPortalController::class, 'accessViaUuid']);
-    Route::post('/portal/analytics/log-event', [App\Http\Controllers\Api\V1\CustomerPortalAnalyticsController::class, 'logEvent']);
+    Route::get('/verify/invoice/{invoice_no}', [App\Http\Controllers\Api\VerificationController::class, 'verifyInvoice'])->middleware('throttle:30,1');
+    Route::get('/portal/access/{uuid}', [App\Http\Controllers\Api\V1\CustomerPortalController::class, 'accessViaUuid'])->middleware('throttle:10,1');
+    Route::post('/portal/analytics/log-event', [App\Http\Controllers\Api\V1\CustomerPortalAnalyticsController::class, 'logEvent'])->middleware('throttle:30,1');
 
-    // Auth routes (Public)
-    Route::post('/auth/register', [App\Http\Controllers\Api\V1\AuthController::class, 'register'])->middleware('throttle:5,1');
+    // Auth routes
+    Route::post('/auth/register', [App\Http\Controllers\Api\V1\AuthController::class, 'register'])->middleware(['auth:sanctum', 'role:Super Admin', 'throttle:5,1']);
     Route::post('/auth/login', [App\Http\Controllers\Api\V1\AuthController::class, 'login'])->middleware('throttle:5,1');
     Route::post('/auth/forgot-password', [App\Http\Controllers\Api\V1\AuthController::class, 'forgotPassword'])->middleware('throttle:5,1');
     Route::post('/auth/reset-password', [App\Http\Controllers\Api\V1\AuthController::class, 'resetPassword'])->middleware('throttle:5,1');
 
     // Protected routes
-    Route::middleware(['auth:sanctum', 'throttle:60,1'])->group(function () {
+    Route::post('/mobile/customer/login', [App\Http\Controllers\Api\V1\MobileApiController::class, 'loginCustomer'])->middleware('throttle:5,1');
+    Route::post('/mobile/staff/login', [App\Http\Controllers\Api\V1\MobileApiController::class, 'loginStaff'])->middleware('throttle:5,1');
+
+    Route::middleware(['auth:sanctum', \App\Http\Middleware\EnsureAccountType::class . ':staff', 'throttle:60,1'])->group(function () {
         Route::get('/auth/user', function (Illuminate\Http\Request $request) {
             return response()->json([
                 'data' => new \App\Http\Resources\UserResource($request->user())
@@ -122,22 +125,23 @@ Route::prefix('v1')->group(function () {
         // Dashboard
         Route::get('/dashboard', [App\Http\Controllers\Api\V1\DashboardController::class, 'index']);
 
-        // User Management
-        Route::get('/users', [App\Http\Controllers\Api\V1\UserController::class, 'index']);
-        Route::post('/users', [App\Http\Controllers\Api\V1\UserController::class, 'store']);
-        Route::get('/users/{id}', [App\Http\Controllers\Api\V1\UserController::class, 'show']);
-        Route::put('/users/{id}', [App\Http\Controllers\Api\V1\UserController::class, 'update']);
-        Route::delete('/users/{id}', [App\Http\Controllers\Api\V1\UserController::class, 'destroy']);
-        
-        // Roles & Permissions (Granular RBAC)
-        Route::get('/permissions', [App\Http\Controllers\Api\V1\RolePermissionController::class, 'getPermissions']);
-        Route::get('/roles', [App\Http\Controllers\Api\V1\RolePermissionController::class, 'getRoles']);
-        Route::post('/roles', [App\Http\Controllers\Api\V1\RolePermissionController::class, 'createRole']);
-        Route::put('/roles/{id}', [App\Http\Controllers\Api\V1\RolePermissionController::class, 'updateRole']);
-        Route::delete('/roles/{id}', [App\Http\Controllers\Api\V1\RolePermissionController::class, 'deleteRole']);
-        Route::post('/roles/{id}/clone', [App\Http\Controllers\Api\V1\RolePermissionController::class, 'cloneRole']);
-        Route::post('/users/{userId}/permissions', [App\Http\Controllers\Api\V1\RolePermissionController::class, 'assignUserPermissions']);
-        Route::get('/permission-audits', [App\Http\Controllers\Api\V1\RolePermissionController::class, 'getAuditLogs']);
+        // User and role administration is restricted to Super Admin until dedicated user-management permissions exist.
+        Route::middleware('role:Super Admin')->group(function () {
+            Route::get('/users', [App\Http\Controllers\Api\V1\UserController::class, 'index']);
+            Route::post('/users', [App\Http\Controllers\Api\V1\UserController::class, 'store']);
+            Route::get('/users/{id}', [App\Http\Controllers\Api\V1\UserController::class, 'show']);
+            Route::put('/users/{id}', [App\Http\Controllers\Api\V1\UserController::class, 'update']);
+            Route::delete('/users/{id}', [App\Http\Controllers\Api\V1\UserController::class, 'destroy']);
+
+            Route::get('/permissions', [App\Http\Controllers\Api\V1\RolePermissionController::class, 'getPermissions']);
+            Route::get('/roles', [App\Http\Controllers\Api\V1\RolePermissionController::class, 'getRoles']);
+            Route::post('/roles', [App\Http\Controllers\Api\V1\RolePermissionController::class, 'createRole']);
+            Route::put('/roles/{id}', [App\Http\Controllers\Api\V1\RolePermissionController::class, 'updateRole']);
+            Route::delete('/roles/{id}', [App\Http\Controllers\Api\V1\RolePermissionController::class, 'deleteRole']);
+            Route::post('/roles/{id}/clone', [App\Http\Controllers\Api\V1\RolePermissionController::class, 'cloneRole']);
+            Route::post('/users/{userId}/permissions', [App\Http\Controllers\Api\V1\RolePermissionController::class, 'assignUserPermissions']);
+            Route::get('/permission-audits', [App\Http\Controllers\Api\V1\RolePermissionController::class, 'getAuditLogs']);
+        });
 
         
         // HR & Payroll
@@ -164,10 +168,7 @@ Route::prefix('v1')->group(function () {
         Route::get('/crm/customers/{id}/timeline', [App\Http\Controllers\Api\V1\CrmController::class, 'getCustomerTimeline']);
         Route::patch('/crm/customers/{id}/tags', [App\Http\Controllers\Api\V1\CrmController::class, 'updateCustomerTags']);
 
-        // Mobile APIs
-        Route::post('/mobile/customer/login', [App\Http\Controllers\Api\V1\MobileApiController::class, 'loginCustomer'])->withoutMiddleware('auth:sanctum');
-        Route::post('/mobile/staff/login', [App\Http\Controllers\Api\V1\MobileApiController::class, 'loginStaff'])->withoutMiddleware('auth:sanctum');
-        Route::get('/mobile/customer/tracking', [App\Http\Controllers\Api\V1\MobileApiController::class, 'getCustomerServiceTracking']);
+        // Staff mobile APIs
         Route::get('/mobile/staff/work-orders', [App\Http\Controllers\Api\V1\MobileApiController::class, 'getStaffWorkOrders']);
 
         // SaaS Super Admin
@@ -507,10 +508,13 @@ Route::prefix('v1')->group(function () {
         Route::get('/print/payroll/{id}', [App\Http\Controllers\Api\V1\PrintController::class, 'payroll']);
         Route::get('/print/quotation/{id}', [App\Http\Controllers\Api\V1\PrintController::class, 'quotation']);
 
-        // Customer Self-Service Portal Routes
+    });
+
+    Route::middleware(['auth:sanctum', \App\Http\Middleware\EnsureAccountType::class . ':customer', 'throttle:60,1'])->group(function () {
         Route::get('/portal/repair-status/{job_card_id}', [App\Http\Controllers\Api\V1\CustomerPortalController::class, 'getRepairStatus']);
         Route::get('/portal/quotations/{id}', [App\Http\Controllers\Api\V1\CustomerPortalController::class, 'getQuotation']);
         Route::post('/portal/quotations/{id}/approve', [App\Http\Controllers\Api\V1\CustomerPortalController::class, 'approveQuotation']);
         Route::get('/portal/vehicles/{id}/history', [App\Http\Controllers\Api\V1\CustomerPortalController::class, 'getVehicleHistory']);
+        Route::get('/mobile/customer/tracking', [App\Http\Controllers\Api\V1\MobileApiController::class, 'getCustomerServiceTracking']);
     });
 });

@@ -3,6 +3,7 @@
 namespace App\Http\Requests;
 
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class RegisterRequest extends FormRequest
 {
@@ -26,7 +27,7 @@ class RegisterRequest extends FormRequest
             'email' => 'required|string|email|max:255|unique:users',
             'password' => 'required|string|min:8|confirmed',
             'phone' => 'nullable|string|max:20',
-            'role' => 'nullable|string|in:admin,staff,manager,technician,cashier',
+            'role' => ['nullable', 'string', Rule::in(['Staff', 'Manager', 'Technician', 'Cashier', 'Store Manager'])],
             'status' => 'nullable|string|in:active,inactive'
         ];
     }

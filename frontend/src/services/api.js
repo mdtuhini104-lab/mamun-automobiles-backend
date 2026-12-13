@@ -4,12 +4,14 @@ import router from '../router';
 
 const getBaseURL = () => {
   const envUrl = import.meta.env.VITE_API_BASE_URL;
-  const isProdBrowser = typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1';
+  const isLocalBrowser = typeof window !== 'undefined'
+    && ['localhost', '127.0.0.1'].includes(window.location.hostname);
 
-  if (isProdBrowser && (!envUrl || envUrl.includes('localhost'))) {
-    return 'https://mamun-automobiles-backend-production.up.railway.app/api/v1';
+  if (!isLocalBrowser && typeof window !== 'undefined') {
+    if (envUrl && !envUrl.includes('localhost')) return envUrl;
+    return `${window.location.origin}/api/v1`;
   }
-  
+
   return envUrl || 'http://localhost:8000/api/v1';
 };
 

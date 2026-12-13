@@ -6,6 +6,7 @@ use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Illuminate\Support\Facades\Config;
+use App\Models\User;
 
 class BranchMiddleware
 {
@@ -18,6 +19,9 @@ class BranchMiddleware
     {
         if (auth()->check()) {
             $user = auth()->user();
+            if (! ($user instanceof User)) {
+                return $next($request);
+            }
             
             // Check if X-Branch-ID header is present
             $branchId = $request->header('X-Branch-ID') ?: $request->input('branch_id');
